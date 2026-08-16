@@ -31,6 +31,7 @@
 #include "PIRSensor.h"
 #include <PubSubClient.h>
 #include <WiFi.h>
+#include <ArduinoJson.h>
 
 
 #define PIRPIN 27
@@ -43,19 +44,23 @@ unsigned long lastTrigger = 0;
 boolean startTimer = false;
 boolean motion = false;
 
+String location = "downstairs";
+
 // MQTT broker details
-const char *hostIP = "10.0.0.1";
+const char *hostIP = "10.0.0.157";
 const char *mqtt_broker = hostIP;
 const int mqtt_port = 1883; // Or 8883 for SSL/TLS
-const char *mqtt_client_id = "upstairs_landing";
+const char *mqtt_client_id = "downstairs_landing";
 const char *mqttUN = "cedar_mqtt";
 const char *mqttPW = "basecamp";
+String root_topic;
+const char *motion_topic;
 int lastReconnectAttempt = 0;
 
 // WiFi
 const char *ssid = "Cedar Basecamp";
 const char *password = "N1mbl3Sh@rk";
-const char *host_name = "upstairs_landing_pir_sensor";
+const char *host_name = "downstairs_landing_pir_sensor";
 
 int val = 0;
 int pirState = LOW; // we start, assuming no motion detected
@@ -64,24 +69,19 @@ std::string pirStatustMsg;
 WiFiClient wifiClient;
 PubSubClient mqttClient(wifiClient);
 
-boolean reconnect() {
+bool mqttReconnect() {
   if (mqttClient.connect(mqtt_client_id, mqttUN, mqttPW)) {
-    // Serial.println("MQTT connected");
+    Serial.println("MQTT connected");
     // Once connected, publish an announcement...
+
     std::string clientIdStr = mqtt_client_id;
     std::string connectMsg = "MQTT client " + clientIdStr + " connected";
-    // const char* connectMsgChar = connectMsg.c_str();
-
-
     mqttClient.publish("mqttStatus",connectMsg.c_str());
-    // ... and resubscribe
-    // mqttClient.subscribe("octoPrint/event/plugin_Spoolman_spool_selected");
-    //  mqttClient.setMaxPacketSize(3000);
-    // mqttClient.subscribe("octoPrint/event/plugin_spoolmanager_spool_selected");
-    // mqttClient.subscribe("octoPrint/event/DisplayLayerProgress_timerTrigger");
+
   }
   return mqttClient.connected();
 }
+
 
 // Checks if motion was detected, sets LED HIGH and starts a timer
 void IRAM_ATTR pirRisingEdgeIsr() {
@@ -92,65 +92,136 @@ void IRAM_ATTR pirRisingEdgeIsr() {
 
 PIRSensor pir(PIRPIN);
 
+void mqttCallback(char* topic, byte* payload, unsigned int length) {
+  JsonDocument doc;
+  DeserializationError error = deserializeJson(doc, payload);
+  if (error)
+  {
+      Serial.print(F("deserializeJson() failed: "));
+      Serial.println(error.c_str());
+      return;
+  }
+  serializeJsonPretty(doc, Serial);
+}
+
+void connectWiFi() {
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(ssid, password);
+
+  int attempts = 0;
+  while (WiFi.status() != WL_CONNECTED && attempts < 20) {
+    delay(500);
+    Serial.println("Connecting to WiFi...");
+    attempts++;
+
+    // After ~5 seconds with no luck, force a clean retry
+    if (attempts == 10) {
+      Serial.println("Retrying WiFi connection...");
+      WiFi.disconnect(true);
+      delay(100);
+      WiFi.begin(ssid, password);
+    }
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("Connected to WiFi");
+    Serial.println(WiFi.localIP());
+  } else {
+    Serial.println("WiFi connect failed after retries, rebooting...");
+    ESP.restart();
+  }
+}
+
 void setup() 
 {
   Serial.begin(115200);
-  Serial.println("\nPIR sensor test\n");
+  delay(3000);
+  Serial.println("ALIVE");
+
+  connectWiFi();
+
   pinMode(LEDPIN,OUTPUT);
   pinMode(PIRPIN,INPUT_PULLUP);
   digitalWrite(LEDPIN,HIGH);
-
-
-  WiFi.begin(ssid, password);
-  WiFi.hostname(host_name);
-  while (WiFi.status() != WL_CONNECTED)
-  {
-      delay(1000);
-      Serial.println("Connecting to WiFi...");
-  }
-  Serial.println("Connected to WiFi");
-
+  
+  mqttClient.setClient(wifiClient);
   mqttClient.setServer(mqtt_broker, mqtt_port);
-  // mqttClient.setCallback(mqttCallback);
-  mqttClient.setBufferSize(3000);
-
-  if (mqttClient.connect(mqtt_client_id, mqttUN, mqttPW))
-  {
-      // Serial.println("MQTT connected");
-      // Once connected, publish an announcement...
-      std::string clientIdStr = mqtt_client_id;
-      std::string connectMsg = "Upstairs Landing MQTT client " + clientIdStr + " connected";
-      // const char* connectMsgChar = connectMsg.c_str();
-
-      mqttClient.publish("upstairs_landing/mqtt_status", connectMsg.c_str());
-      Serial.print("MQTT Connected");
-
-      // ... and resubscribe
-      mqttClient.subscribe("upstairs_landing/#");
-      //  mqttClient.setMaxPacketSize(3000);
-      // mqttClient.subscribe("octoPrint/event/plugin_spoolmanager_spool_selected");
-      // mqttClient.subscribe("octoPrint/event/DisplayLayerProgress_timerTrigger");
-  }
+  mqttClient.setCallback(mqttCallback); 
 
   pir.activate();
+
+  // String host_name_string = location + "_landing_pir_sensor";
+  // String root_topic_string  = location + "_landing";
+  // String motion_topic_string  = location + "_landing/motion";
+  // // const char* host_name_const = host_name_string.c_str();
+
+  // host_name = host_name_string.c_str();
+  // mqtt_client_id = root_topic_string.c_str();
+  // root_topic = root_topic_string.c_str();
+  // motion_topic = motion_topic_string.c_str();
+
+  // WiFi.mode(WIFI_STA);
+  // WiFi.setTxPower(WIFI_POWER_11dBm); 
+
+  // WiFi.begin(ssid, password);
+  // WiFi.hostname(host_name);
+  // while (WiFi.status() != WL_CONNECTED)
+  // {
+  //     delay(1000);
+  //     Serial.println("Connecting to WiFi...");
+  // }
+  // Serial.println("Connected to WiFi");
+
+
+
+  // if (mqttClient.connect(mqtt_client_id, mqttUN, mqttPW))
+  // {
+  //     // Serial.println("MQTT connected");
+  //     // Once connected, publish an announcement...
+  //     std::string clientIdStr = mqtt_client_id;
+  //     std::string connectMsg = "MQTT client " + clientIdStr + " connected";
+  //     String status_topic_string = root_topic + "/mqtt_status";
+  //     String subscribe_string = root_topic + "/#";
+  //     const char *statusTopic = status_topic_string.c_str();
+  //     const char *subscribeTopic = subscribe_string.c_str();
+
+
+  //     mqttClient.publish("downstairs_landing/mqtt_status", connectMsg.c_str());
+  //     Serial.println("MQTT Connected");
+
+  //     // ... and resubscribe
+  //     mqttClient.subscribe(subscribeTopic);
+  //     //  mqttClient.setMaxPacketSize(3000);
+  //     // mqttClient.subscribe("octoPrint/event/plugin_spoolmanager_spool_selected");
+  //     // mqttClient.subscribe("octoPrint/event/DisplayLayerProgress_timerTrigger");
+  // }
+
 }
 
 void loop() 
+
 {
+  //   Serial.println("tick");
+  // delay(1000);
 
   if (!mqttClient.connected()) {
-    long now = millis();
-    if (now - lastReconnectAttempt > 5000) {
-      lastReconnectAttempt = now;
-      // Attempt to reconnect
-      if (reconnect()) {
-        lastReconnectAttempt = 0;
-      }
-    }
-  } else {
-    // Client connected
-    mqttClient.loop();
+    mqttReconnect();
   }
+  mqttClient.loop();
+
+  // if (!mqttClient.connected()) {
+  //   long now = millis();
+  //   if (now - lastReconnectAttempt > 5000) {
+  //     lastReconnectAttempt = now;
+  //     // Attempt to reconnect
+  //     if (reconnect()) {
+  //       lastReconnectAttempt = 0;
+  //     }
+  //   }
+  // } else {
+  //   // Client connected
+  //   mqttClient.loop();
+  // }
   val = digitalRead(PIRPIN); // read input value
 
   if (val == HIGH) {
@@ -158,7 +229,7 @@ void loop()
     if (pirState == LOW)
       {
         pirStatustMsg = "On";
-        mqttClient.publish("upstairs_landing/motion", pirStatustMsg.c_str());
+        mqttClient.publish("downstairs_landing/motion", pirStatustMsg.c_str());
         digitalWrite(LEDPIN, HIGH);
         Serial.println("Motion detected.");
         // We only want to print on the output change, not state  
@@ -169,7 +240,7 @@ void loop()
       {
         // we have just turned of
         pirStatustMsg = "Off";
-        mqttClient.publish("upstairs_landing/motion", pirStatustMsg.c_str()); 
+        mqttClient.publish("downstairs_landing/motion", pirStatustMsg.c_str()); 
         Serial.println("Motion ended!");
         digitalWrite(LEDPIN, LOW);
 
@@ -180,7 +251,7 @@ void loop()
 
   delay(500);
 
-  // Serial.print("trigTime "); Serial.print(pir.lastTriggerTime());
-  // Serial.print(", trigCount "); Serial.println(pir.trigCount());
+  Serial.print("trigTime "); Serial.print(pir.lastTriggerTime());
+  Serial.print(", trigCount "); Serial.println(pir.trigCount());
   
 }
